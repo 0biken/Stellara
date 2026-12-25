@@ -43,7 +43,7 @@ test("a parent consents and unlocks real practice in the browser", async ({ page
   await tapPin();
   await tapPin();
   await expect(page).toHaveURL(/\/family\/?(\?.*)?$/);
-  await page.getByRole("link", { name: /Tolu/ }).click();
+  await page.getByRole("link", { name: "Tolu", exact: true }).click();
   await tapPin();
   await expect(page).toHaveURL(/\/sky\/?$/);
   const sky = await page.evaluate(
