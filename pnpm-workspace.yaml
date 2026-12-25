@@ -6,6 +6,9 @@ minimumReleaseAgeExclude:
   - "@playwright/test@1.65.1"
   - playwright-core@1.65.1
   - playwright@1.65.1
+overrides:
+  # eslint pins 7.0.6, which has high and critical Windows command-injection advisories.
+  cross-spawn: ^7.1.1
 allowBuilds:
   esbuild: true
   sharp: true
