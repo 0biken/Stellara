@@ -11,3 +11,4 @@ export * from "./placement.js";
 export * from "./jobs/index.js";
 export * from "./reports.js";
 export { seededRng } from "./util.js";
+export * from "./content-studio.js";
