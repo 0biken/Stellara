@@ -131,6 +131,23 @@ rejects stale writes while the editor keeps the current text. Drafts reset on
 reload. Lesson editing and the live review and publication workflow are still
 open.
 
+## Live question studio — 26 December 2026
+
+The staff editor now works against the database for questions. Design and rules:
+[live content studio](superpowers/specs/2026-12-26-live-content-studio-design.md).
+
+- Database: `20261226100000_content_studio.sql` adds `content_drafts`, topic approval
+  columns and the 74 draft topics. Topics start unapproved and hidden. The runtime
+  role can add published versions but cannot rewrite or delete them.
+- Functions: ten `content-*` actions on the existing `admin` function, so MFA applies.
+- Web: a live adapter, a review and publishing panel, and matching demo behaviour.
+- A topic becomes visible to children after approval and 8 published practice
+  questions, the smallest practice set.
+
+Only single-choice and numeric questions can be published, because children's
+screens show no other format. Formulas also block publication. Nothing here has been
+deployed to the hosted project, and no real content or topic approval exists.
+
 ## Parent reports — 27 November 2026
 
 Weekly reports (FAM-04) and monthly in-app summaries are built end to end in
@@ -177,7 +194,7 @@ Roles are stored in the private database, never in editable user metadata.
 The current portal exposes request counts, audit headers and reason-gated limited
 child profile lookups. MFA enrollment/challenge UI is implemented in
 `apps/web/components/admin/security-panel.tsx`; hosted acceptance remains.
-The live content studio, job controls, release settings and full business
+Lesson authoring, bulk import, job controls, release settings and full business
 administration are not yet implemented.
 
 ## Pack configuration and verification
