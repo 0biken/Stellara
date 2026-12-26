@@ -19,6 +19,7 @@ import {
 } from "../../../packages/runtime/src/index.ts";
 import { reportStore, runtimeStore } from "./store.js";
 import { adminAction } from "./admin.js";
+import { contentAction, ContentError } from "./content.js";
 
 const pictures = new Set(["sun", "moon", "leaf", "flower", "fish", "ball", "cup", "house", "kite"]);
 const levels = ["not_assessed", "foundation", "developing", "proficient", "advanced", "mastered"];
@@ -657,8 +658,10 @@ export function handler(route) {
         await sql`set local role stellara_runtime`;
         if (route === "admin") {
           try {
-            return await adminAction(sql, actor, body);
+            return await adminAction(sql, actor, body, contentAction);
           } catch (error) {
+            if (error instanceof ContentError)
+              throw new ApiError(error.status, error.message, error.details);
             if (error.message === "STAFF_FORBIDDEN") throw new ApiError(403, "FORBIDDEN");
             if (error.message === "INVALID_REQUEST") throw invalid();
             throw error;

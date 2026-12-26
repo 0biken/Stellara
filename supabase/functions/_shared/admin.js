@@ -1,6 +1,6 @@
 import { canStaff, staffRoles } from "./permissions.js";
 
-export async function adminAction(sql, user, body) {
+export async function adminAction(sql, user, body, contentAction) {
   // Role mutations and their authorization share one lock, including revocations.
   if (body.action === "staff-set") await sql`select pg_advisory_xact_lock(726035)`;
   const [member] =
@@ -15,6 +15,8 @@ export async function adminAction(sql, user, body) {
   const audit = (action, entity, entityId, diff) => sql`insert into stellara_private.audit_log
     (actor_id,actor_role,action,entity,entity_id,diff)
     values (${user.id},${member.role},${action},${entity},${entityId},${sql.json(diff)})`;
+  if (typeof body.action === "string" && body.action.startsWith("content-") && contentAction)
+    return contentAction(sql, user, member.role, body, audit);
   if (body.action === "session") return { role: member.role };
   if (body.action === "staff-list") {
     requirePermission("staff.manage");

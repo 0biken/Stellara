@@ -149,6 +149,129 @@ test("staff endpoint rejects guardians and enforces private roles", async () => 
   await edge("admin", writer.access_token, { action: "operations" }, 403);
 });
 
+test("questions move from draft to publication only through independent review", async () => {
+  assert.match(url ?? "", /^http:\/\/(localhost|127\.0\.0\.1):/);
+  const [author, lead, reviewer, admin] = await Promise.all([1, 2, 3, 4].map(() => session()));
+  const staff = { author, content_lead: lead, reviewer, admin };
+  for (const { user } of Object.values(staff)) assert.match(user.id, /^[a-f0-9-]{36}$/i);
+  localSql(
+    "insert into stellara_private.staff_members (user_id,role) values " +
+      Object.entries(staff)
+        .map(([role, { user }]) => `('${user.id}','${role}')`)
+        .join(","),
+  );
+  const act = (who, action, body = {}, status = 200) =>
+    edge("admin", who.access_token, { ...body, action: `content-${action}` }, status);
+  const at = (record) => ({ id: record.draft.id, revision: record.draft.revision });
+
+  const topics = await act(author, "topics");
+  assert.equal(topics.length, 74);
+  const topic = topics.find((entry) => entry.title === "Place value");
+  assert.equal(topic.subject, "Mathematics");
+  const draft = {
+    title: "Tens digit",
+    stem: "What is the value of 4 in 345?",
+    hint: "",
+    explanation: "The 4 is in the tens place, so it is worth 40.",
+    year: "P5",
+    topicId: topic.id,
+    purpose: "practice",
+    difficulty: "easy",
+    provenance: "original",
+    licenceRef: "",
+    question: { type: "numeric", answer: "40" },
+  };
+  await act(admin, "list", {}, 403);
+  await act(reviewer, "save", { draft }, 403);
+
+  let record = await act(author, "save", { draft: { ...draft, explanation: "" } });
+  const unready = await act(author, "submit", at(record), 422);
+  assert.deepEqual(unready.error.problems, ["Add an explanation."]);
+  const stale = at(record);
+  record = await act(author, "save", { ...stale, draft });
+  assert.equal((await act(author, "save", { ...stale, draft }, 409)).error.code, "CONTENT_CHANGED");
+  // The lead edits, so the lead can no longer review.
+  record = await act(lead, "save", {
+    ...at(record),
+    draft: { ...draft, hint: "Name each place." },
+  });
+  record = await act(author, "submit", at(record));
+  await act(author, "save", { ...at(record), draft }, 409);
+  const approve = { decision: "approve", answer_verified: true };
+  assert.equal(
+    (await act(lead, "review", { ...at(record), ...approve }, 403)).error.code,
+    "SELF_REVIEW",
+  );
+  await act(author, "review", { ...at(record), ...approve }, 403);
+  await act(reviewer, "review", { ...at(record), decision: "approve" }, 400);
+  record = await act(reviewer, "review", {
+    ...at(record),
+    decision: "changes_requested",
+    comment: "Please say which number the digit is in.",
+  });
+  assert.equal(record.summary.status, "changes_requested");
+  record = await act(author, "submit", at(record));
+  record = await act(reviewer, "review", { ...at(record), ...approve });
+  // Editing after approval cancels it.
+  record = await act(author, "save", { ...at(record), draft });
+  assert.equal(record.summary.status, "draft");
+  await act(lead, "publish", at(record), 409);
+  record = await act(author, "submit", at(record));
+  record = await act(reviewer, "review", { ...at(record), ...approve });
+
+  const blocked = await act(lead, "publish", at(record), 422);
+  assert.deepEqual(blocked.error.problems, ["The topic has no recorded academic approval."]);
+  const approval = { topic_id: topic.id, year: "P5", reference: "Synthetic approval record" };
+  await act(author, "topic-approve", approval, 403);
+  await act(lead, "topic-approve", approval);
+  await act(author, "publish", at(record), 403);
+  record = await act(lead, "publish", at(record));
+  assert.equal(record.summary.status, "published");
+  assert.equal(record.liveVersion, 1);
+  const { id } = record.draft;
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  localSql(`do $$ begin
+    if not exists (select from stellara_private.items i
+      join stellara_private.item_versions v on v.item_id=i.id and v.version=i.current_version
+      join stellara_private.item_answers a on a.item_id=v.item_id and a.version=v.version
+      where i.id='${id}' and i.status='published' and a.answer='{"value":"40"}'
+        and v.document->>'reviewer_id'='${reviewer.user.id}')
+    then raise exception 'Published question is incomplete'; end if;
+    if (select year from stellara_private.curriculum_nodes where id='${topic.id}') is not null
+    then raise exception 'A topic with one question became visible'; end if;
+  end $$`);
+
+  // The live version can be withdrawn while its replacement is still a draft.
+  record = await act(author, "revise", at(record));
+  assert.equal(record.summary.version, 2);
+  assert.equal(record.liveVersion, 1);
+  await act(author, "save", { ...at(record), draft: { ...draft, topicId: topics[1].id } }, 409);
+  await act(lead, "retire", at(record), 400);
+  record = await act(lead, "retire", { ...at(record), reason: "Disputed by a reviewer." });
+  assert.equal(record.liveVersion, null);
+  record = await act(author, "revise", at(record));
+  assert.equal(record.summary.version, 2);
+  assert.equal(record.reviews.length, 3);
+
+  // Formats children cannot see pass review but never go live.
+  const options = [
+    { id: "a", text: "Ones" },
+    { id: "b", text: "Tens" },
+  ];
+  let ordering = await act(author, "save", {
+    draft: {
+      ...draft,
+      title: "Order the places",
+      question: { type: "ordering", options, answer: { option_ids: ["a", "b"] } },
+    },
+  });
+  ordering = await act(author, "submit", at(ordering));
+  ordering = await act(reviewer, "review", { ...at(ordering), ...approve });
+  await act(lead, "publish", at(ordering), 422);
+  const listed = await act(reviewer, "list", { filters: { status: "approved", query: "order" } });
+  assert.deepEqual([listed.total, listed.rows[0].id], [1, ordering.draft.id]);
+});
+
 test("local Supabase persists an isolated family practice journey", async () => {
   assert.match(url ?? "", /^http:\/\/(localhost|127\.0\.0\.1):/);
   assert.ok(publishable && admin, "Local Supabase test credentials are required");
