@@ -52,10 +52,12 @@ function questionFields(question: StudioDraft["question"]) {
       return { options: question.options, answer: { option_ids: question.correctIds } };
     case "numeric":
       return { answer: { value: String(Number(question.answer.trim())) } };
-    default: {
-      const { type: _type, ...fields } = question;
-      return fields;
-    }
+    case "ordering":
+      return { options: question.options, answer: question.answer };
+    case "match":
+      return { left: question.left, right: question.right, answer: question.answer };
+    case "cloze":
+      return { slots: question.slots, answer: question.answer };
   }
 }
 
