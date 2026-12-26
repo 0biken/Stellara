@@ -33,8 +33,9 @@ it.each(complexQuestions)(
   async (question) => {
     const studio = createDemoContentApi();
     const saved = await studio.saveItemDraft(author, { ...emptyItemDraft(), question });
-    expect((await studio.getItemDraft(author, saved.id))?.question).toEqual(question);
-    expect((await studio.getVersion(saved.id))?.type).toBe(question.type);
+    const reopened = await studio.getRecord(author, saved.draft.id);
+    expect(reopened.draft.question).toEqual(question);
+    expect(reopened.summary.type).toBe(question.type);
   },
 );
 
@@ -59,15 +60,15 @@ it.each([
 it("saves incomplete drafts, lists them, and rejects stale writes", async () => {
   const studio = createDemoContentApi();
   const saved = await studio.saveItemDraft(author, { ...emptyItemDraft(), title: "A new draft" });
-  expect(saved.revision).toBe(1);
+  expect(saved.draft.revision).toBe(1);
   expect((await studio.listContent({ ...defaultFilters, query: "A new draft" })).total).toBe(1);
   const edited = await studio.saveItemDraft(author, {
-    ...saved,
+    ...saved.draft,
     stem: "What is 2 + 2?",
     question: { type: "numeric", answer: "4" },
   });
-  await expect(studio.saveItemDraft(author, saved)).rejects.toThrow("changed");
-  expect(await studio.getItemDraft(author, saved.id)).toEqual(edited);
+  await expect(studio.saveItemDraft(author, saved.draft)).rejects.toThrow("changed");
+  expect(await studio.getRecord(author, saved.draft.id)).toEqual(edited);
 });
 
 it("rejects reviewers, changes to published records and invalid answer references", async () => {
@@ -75,7 +76,8 @@ it("rejects reviewers, changes to published records and invalid answer reference
   await expect(
     studio.saveItemDraft({ ...author, role: "reviewer" }, emptyItemDraft()),
   ).rejects.toThrow("permission");
-  await expect(studio.getItemDraft(author, "demo-content-005")).resolves.toBeNull();
+  const published = await studio.getRecord(author, "demo-content-005");
+  await expect(studio.saveItemDraft(author, published.draft)).rejects.toThrow("permission");
   const draft = emptyItemDraft();
   await expect(
     studio.saveItemDraft(author, {
@@ -83,6 +85,5 @@ it("rejects reviewers, changes to published records and invalid answer reference
       question: { type: "single_choice", options: [], correctIds: ["missing"] },
     }),
   ).rejects.toThrow("option");
-  const live = await getContentStudioApi("live");
-  await expect(live.saveItemDraft(author, draft)).rejects.toThrow("live backend");
+  await expect(getContentStudioApi("live")).rejects.toThrow("not connected to a backend");
 });

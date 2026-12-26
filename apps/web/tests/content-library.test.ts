@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { defaultFilters, filterContent, readFilters, writeFilters } from "../lib/admin/content";
 import { demoContentApi } from "../lib/admin/content-demo";
 
+const author = { userId: "demo-author", role: "author" } as const;
+
 describe("content library", () => {
   it("paginates 25 records and uses stable IDs", async () => {
     const first = await demoContentApi.listContent(defaultFilters);
@@ -11,7 +13,9 @@ describe("content library", () => {
     expect(first.total).toBe(54);
     expect(second.rows).toHaveLength(25);
     expect(first.rows.some((row) => second.rows.some((other) => other.id === row.id))).toBe(false);
-    expect((await demoContentApi.getVersion(first.rows[0]!.id))?.id).toBe(first.rows[0]!.id);
+    expect((await demoContentApi.getRecord(author, first.rows[0]!.id)).summary.id).toBe(
+      first.rows[0]!.id,
+    );
   });
   it("combines filters and restores them through URL state", async () => {
     const filters = {
@@ -40,7 +44,7 @@ describe("content library", () => {
       page: 500,
     });
     expect(result).toMatchObject({ total: 0, rows: [], page: 1, pages: 1 });
-    expect(await demoContentApi.getVersion("missing")).toBeNull();
+    await expect(demoContentApi.getRecord(author, "missing")).rejects.toThrow("not be found");
     expect(readFilters(new URLSearchParams("page=NaN")).page).toBe(1);
     const controller = new AbortController();
     controller.abort();

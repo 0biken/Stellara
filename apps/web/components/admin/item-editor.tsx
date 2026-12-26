@@ -2,7 +2,6 @@
 
 import { Button } from "@stellara/ui";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -10,8 +9,11 @@ import {
   getContentStudioApi,
   itemTypeLabels,
   itemTypes,
+  type ContentRecord,
   type DraftQuestion,
+  type EditorialStatus,
   type ItemDraft,
+  type TopicOption,
 } from "../../lib/admin/content";
 
 import { useStaff } from "./staff-context";
@@ -43,20 +45,52 @@ function hasAnswerContent(question: DraftQuestion): boolean {
   }
 }
 
-export function ItemEditor({ initial }: { initial: ItemDraft }) {
-  const { session } = useStaff();
-  const router = useRouter();
+export function ItemEditor({
+  initial,
+  status = "draft",
+  onSaved,
+  onDirty,
+}: {
+  initial: ItemDraft;
+  status?: EditorialStatus;
+  onSaved: (record: ContentRecord) => void;
+  onDirty?: (dirty: boolean) => void;
+}) {
+  const { api, session } = useStaff();
+  const [topics, setTopics] = useState<TopicOption[]>([]);
   const [draft, setDraft] = useState(initial);
   const [saved, setSaved] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  // Moving to another stage raises the revision without touching the text.
+  if (initial.revision > saved.revision) {
+    setSaved(initial);
+    setDraft((previous) => ({ ...previous, revision: initial.revision }));
+  }
   const update = <K extends keyof ItemDraft>(key: K, value: ItemDraft[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }));
   const question = draft.question;
   const isStructured =
     question.type === "ordering" || question.type === "match" || question.type === "cloze";
 
+  useEffect(() => {
+    let active = true;
+    void getContentStudioApi(api.mode)
+      .then((studio) => studio.listTopics())
+      .then(
+        (found) => {
+          if (active) setTopics(found);
+        },
+        (failure: Error) => {
+          if (active) setError(`Topics could not be loaded. ${failure.message}`);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [api.mode]);
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -73,11 +107,11 @@ export function ItemEditor({ initial }: { initial: ItemDraft }) {
     setSaving(true);
     setError("");
     try {
-      const studio = await getContentStudioApi("demo");
+      const studio = await getContentStudioApi(api.mode);
       const result = await studio.saveItemDraft(session, draft);
-      setDraft(result);
-      setSaved(result);
-      if (!draft.id) router.replace(`/admin/content/item/?id=${encodeURIComponent(result.id)}`);
+      setDraft(result.draft);
+      setSaved(result.draft);
+      onSaved(result);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The draft could not be saved.");
     } finally {
@@ -128,7 +162,13 @@ export function ItemEditor({ initial }: { initial: ItemDraft }) {
         <h1 className="font-heading text-3xl font-extrabold">
           {draft.id ? "Edit question draft" : "New question draft"}
         </h1>
-        <p className="mt-2 text-sm text-muted">Demo drafts stay in this tab until you reload it.</p>
+        <p className="mt-2 text-sm text-muted">
+          {api.mode === "demo"
+            ? "Demo drafts stay in this tab until you reload it."
+            : status === "approved"
+              ? "This question is approved. Saving a change cancels the approval."
+              : "Save as often as you like. Nobody else sees it as finished until you send it for review."}
+        </p>
       </header>
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <form
@@ -310,21 +350,72 @@ export function ItemEditor({ initial }: { initial: ItemDraft }) {
                 </select>
               </label>
               <label>
-                Subject
-                <input
+                Topic
+                <select
                   className={field}
-                  value={draft.subject}
-                  onChange={(e) => update("subject", e.target.value)}
-                />
+                  value={draft.topicId}
+                  onChange={(e) => {
+                    const topic = topics.find((entry) => entry.id === e.target.value);
+                    setDraft((previous) => ({
+                      ...previous,
+                      topicId: topic?.id ?? "",
+                      topic: topic?.title ?? "",
+                      subject: topic?.subject ?? "",
+                    }));
+                  }}
+                >
+                  <option value="">Choose a topic</option>
+                  {draft.topicId && !topics.some((topic) => topic.id === draft.topicId) && (
+                    <option value={draft.topicId}>{draft.topic}</option>
+                  )}
+                  {[...new Set(topics.map((topic) => topic.subject))].map((subject) => (
+                    <optgroup key={subject} label={subject}>
+                      {topics
+                        .filter((topic) => topic.subject === subject)
+                        .map((topic) => (
+                          <option key={topic.id} value={topic.id}>
+                            {topic.title}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
+                </select>
               </label>
               <label>
-                Topic
-                <input
+                Difficulty
+                <select
                   className={field}
-                  value={draft.topic}
-                  onChange={(e) => update("topic", e.target.value)}
-                />
+                  value={draft.difficulty}
+                  onChange={(e) => update("difficulty", e.target.value as ItemDraft["difficulty"])}
+                >
+                  <option value="easy">Easy</option>
+                  <option value="standard">Standard</option>
+                  <option value="hard">Hard</option>
+                </select>
               </label>
+              <label>
+                Source
+                <select
+                  className={field}
+                  value={draft.provenance}
+                  onChange={(e) => update("provenance", e.target.value as ItemDraft["provenance"])}
+                >
+                  <option value="">Choose a source</option>
+                  <option value="original">Original work</option>
+                  <option value="licensed">Licensed</option>
+                  <option value="public_domain">Public domain</option>
+                </select>
+              </label>
+              {draft.provenance === "licensed" && (
+                <label>
+                  Licence reference
+                  <input
+                    className={field}
+                    value={draft.licenceRef}
+                    onChange={(e) => update("licenceRef", e.target.value)}
+                  />
+                </label>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit">Save draft</Button>
@@ -345,52 +436,62 @@ export function ItemEditor({ initial }: { initial: ItemDraft }) {
             </p>
           )}
         </form>
-        <section
-          aria-label="Question preview"
-          className="min-w-0 rounded-xl border border-line bg-surface p-5"
-        >
-          <h2 className="font-heading text-xl font-bold">Question preview</h2>
-          <p className="mt-3 whitespace-pre-wrap break-words">
-            {draft.stem || "Enter a question to preview it here."}
-          </p>
-          {isStructured ? (
-            <div className="mt-4">
-              <StructuredAnswerPreview key={question.type} question={question} />
-            </div>
-          ) : question.type === "numeric" ? (
-            <label className="mt-4 block">
-              Your answer
-              <input className={field} inputMode="decimal" key={draft.id} />
-            </label>
-          ) : (
-            <fieldset className="mt-4 grid gap-2" key={question.type}>
-              <legend className="mb-2">
-                {question.type === "single_choice" ? "Choose one answer" : "Choose all that apply"}
-              </legend>
-              {question.options
-                .filter((option) => option.text.trim())
-                .map((option) => (
-                  <label
-                    key={option.id}
-                    className="flex min-w-0 gap-3 rounded-lg border border-line p-3"
-                  >
-                    <input
-                      type={question.type === "single_choice" ? "radio" : "checkbox"}
-                      name="preview-option"
-                    />
-                    <span className="min-w-0 break-words">{option.text}</span>
-                  </label>
-                ))}
-            </fieldset>
-          )}
-          {draft.hint && (
-            <details className="mt-4">
-              <summary className="cursor-pointer">Show hint</summary>
-              <p className="mt-2 whitespace-pre-wrap break-words">{draft.hint}</p>
-            </details>
-          )}
-        </section>
+        <QuestionPreview draft={draft} />
       </div>
     </div>
+  );
+}
+
+/** The question as a child would meet it: no answer key. */
+export function QuestionPreview({ draft }: { draft: ItemDraft }) {
+  const { question } = draft;
+  const isStructured =
+    question.type === "ordering" || question.type === "match" || question.type === "cloze";
+  return (
+    <section
+      aria-label="Question preview"
+      className="min-w-0 rounded-xl border border-line bg-surface p-5"
+    >
+      <h2 className="font-heading text-xl font-bold">Question preview</h2>
+      <p className="mt-3 whitespace-pre-wrap break-words">
+        {draft.stem || "Enter a question to preview it here."}
+      </p>
+      {isStructured ? (
+        <div className="mt-4">
+          <StructuredAnswerPreview key={question.type} question={question} />
+        </div>
+      ) : question.type === "numeric" ? (
+        <label className="mt-4 block">
+          Your answer
+          <input className={field} inputMode="decimal" key={draft.id} />
+        </label>
+      ) : (
+        <fieldset className="mt-4 grid gap-2" key={question.type}>
+          <legend className="mb-2">
+            {question.type === "single_choice" ? "Choose one answer" : "Choose all that apply"}
+          </legend>
+          {question.options
+            .filter((option) => option.text.trim())
+            .map((option) => (
+              <label
+                key={option.id}
+                className="flex min-w-0 gap-3 rounded-lg border border-line p-3"
+              >
+                <input
+                  type={question.type === "single_choice" ? "radio" : "checkbox"}
+                  name="preview-option"
+                />
+                <span className="min-w-0 break-words">{option.text}</span>
+              </label>
+            ))}
+        </fieldset>
+      )}
+      {draft.hint && (
+        <details className="mt-4">
+          <summary className="cursor-pointer">Show hint</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words">{draft.hint}</p>
+        </details>
+      )}
+    </section>
   );
 }

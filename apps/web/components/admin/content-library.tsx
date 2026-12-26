@@ -15,6 +15,7 @@ import {
   writeFilters,
   type ContentPage,
   type EditorialStatus,
+  type TopicOption,
 } from "../../lib/admin/content";
 
 import { useStaff } from "./staff-context";
@@ -45,6 +46,7 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
     setDraftSearch({ base: filters.query, value: filters.query });
   const search = draftSearch.value;
   const setSearch = (value: string) => setDraftSearch({ base: filters.query, value });
+  const [topics, setTopics] = useState<TopicOption[]>([]);
   const [retry, setRetry] = useState(0);
   const serial = useRef(0);
   const query = writeFilters(filters);
@@ -75,7 +77,11 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
     const controller = new AbortController();
     void getContentStudioApi(api.mode)
       .then((studio) =>
-        studio.listContent(readFilters(new URLSearchParams(query)), controller.signal),
+        studio.listContent(
+          readFilters(new URLSearchParams(query)),
+          controller.signal,
+          session.userId,
+        ),
       )
       .then(
         (data) => {
@@ -88,7 +94,22 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
         },
       );
     return () => controller.abort();
-  }, [api.mode, query, loadKey]);
+  }, [api.mode, query, loadKey, session.userId]);
+  useEffect(() => {
+    let active = true;
+    // The list request reports connection errors; without topics these filters stay short.
+    void getContentStudioApi(api.mode)
+      .then((studio) => studio.listTopics())
+      .then(
+        (found) => {
+          if (active) setTopics(found);
+        },
+        () => undefined,
+      );
+    return () => {
+      active = false;
+    };
+  }, [api.mode]);
   const title =
     queue === "reviews"
       ? "Review queue"
@@ -102,12 +123,12 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
         <h1 className="font-heading text-3xl font-extrabold">{title}</h1>
         <p className="mt-3 max-w-2xl text-muted">
           {queue === "reviews"
-            ? "Questions and lessons waiting for an independent review."
+            ? "Questions waiting for someone other than their author to check them."
             : queue === "publishing"
-              ? "Approved versions awaiting publication checks. Live publishing is not connected yet."
+              ? "Approved questions waiting to go live."
               : "Find questions and lessons across topics, versions and editorial stages."}
         </p>
-        {!queue && filters.kind === "item" && api.mode === "demo" && canWriteDrafts(session) && (
+        {!queue && filters.kind === "item" && canWriteDrafts(session) && (
           <Link
             href="/admin/content/item/"
             className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-primary px-4 font-semibold text-primary"
@@ -116,7 +137,7 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
           </Link>
         )}
       </header>
-      <div className="flex gap-2" aria-label="Content kind">
+      <div className="flex gap-2" role="group" aria-label="Content kind">
         {(["item", "lesson"] as const).map((kind) => (
           <Button
             key={kind}
@@ -145,11 +166,13 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
           </label>
           {[
             { key: "year", label: "Year", values: ["P4", "P5", "P6"] },
-            { key: "subject", label: "Subject", values: ["Mathematics", "English"] },
+            { key: "subject", label: "Subject", values: topics.map((topic) => topic.subject) },
             {
               key: "topic",
               label: "Topic",
-              values: ["Fractions", "Angles", "Reading comprehension", "Vocabulary"],
+              values: topics
+                .filter((topic) => !filters.subject || topic.subject === filters.subject)
+                .map((topic) => topic.title),
             },
             { key: "type", label: "Question type", values: [...itemTypes] },
             { key: "purpose", label: "Purpose", values: ["practice", "placement", "lesson_check"] },
@@ -157,7 +180,10 @@ export function ContentLibrary({ queue }: { queue?: "reviews" | "publishing" }) 
             {
               key: "owner",
               label: "Owner",
-              values: [session.userId, "demo-author", "demo-publisher"],
+              values:
+                api.mode === "demo"
+                  ? [session.userId, "demo-author", "demo-publisher"]
+                  : [session.userId],
             },
           ]
             .filter(

@@ -1,3 +1,6 @@
+import { buildEnv } from "../auth";
+import { supabaseClient } from "../auth/supabase";
+
 import type { StaffSession } from "./types";
 
 export type EditorialStatus =
@@ -108,12 +111,61 @@ export interface ItemDraft {
   year: ContentSummary["year"];
   subject: string;
   topic: string;
+  topicId: string;
   purpose: ContentSummary["purpose"];
+  difficulty: "easy" | "standard" | "hard";
+  provenance: "" | "original" | "licensed" | "public_domain";
+  licenceRef: string;
   question: DraftQuestion;
 }
+export interface TopicOption {
+  id: string;
+  title: string;
+  subject: string;
+  strand: string;
+  /** Year group recorded with the academic approval; null until approved. */
+  approvedYear: ContentSummary["year"] | null;
+}
+export interface ReviewEntry {
+  reviewerId: string;
+  version: number;
+  decision: "approved" | "changes_requested";
+  comment: string;
+  createdAt: string;
+}
+export interface ContentRecord {
+  summary: ContentSummary;
+  draft: ItemDraft;
+  topicApproved: boolean;
+  /** Everyone who changed the draft. None of them may review it. */
+  editorIds: string[];
+  /** The version children can currently receive, if any. */
+  liveVersion: number | null;
+  /** Reasons this question cannot be published yet. */
+  problems: string[];
+  reviews: ReviewEntry[];
+}
+export type ContentAction =
+  | { type: "submit" | "publish" | "revise" }
+  | {
+      type: "review";
+      decision: "approve" | "changes_requested";
+      answerVerified: boolean;
+      comment: string;
+    }
+  | { type: "retire"; reason: string };
 
 export const canWriteDrafts = (actor: DraftActor) =>
   actor.role === "author" || actor.role === "content_lead" || actor.role === "super_admin";
+export const canReview = (actor: DraftActor) =>
+  actor.role === "reviewer" || actor.role === "content_lead" || actor.role === "super_admin";
+export const canPublish = (actor: DraftActor) =>
+  actor.role === "content_lead" || actor.role === "super_admin";
+/** Guides the screens only. The server makes the same decision for itself. */
+export const canEditRow = (actor: DraftActor, row: ContentSummary) =>
+  row.kind === "item" &&
+  canWriteDrafts(actor) &&
+  (actor.role !== "author" || actor.userId === row.ownerId);
 
 export function emptyQuestion(type: DraftQuestion["type"]): DraftQuestion {
   const options = () => [
@@ -145,7 +197,11 @@ export function emptyItemDraft(): ItemDraft {
     year: "P5",
     subject: "",
     topic: "",
+    topicId: "",
     purpose: "practice",
+    difficulty: "standard",
+    provenance: "",
+    licenceRef: "",
     question: emptyQuestion("single_choice"),
   };
 }
@@ -198,22 +254,28 @@ export function filterContent(
   return { rows: selected.slice((page - 1) * 25, page * 25), total: selected.length, page, pages };
 }
 export interface ContentStudioApi {
-  readonly mode: "demo" | "unavailable";
-  listContent(filters: ContentFilters, signal?: AbortSignal): Promise<ContentPage>;
-  getVersion(id: string): Promise<ContentSummary | null>;
-  getItemDraft(actor: DraftActor, id: string): Promise<ItemDraft | null>;
-  saveItemDraft(actor: DraftActor, draft: ItemDraft): Promise<ItemDraft>;
+  readonly mode: "demo" | "live";
+  listTopics(): Promise<TopicOption[]>;
+  listContent(filters: ContentFilters, signal?: AbortSignal, userId?: string): Promise<ContentPage>;
+  getRecord(actor: DraftActor, id: string): Promise<ContentRecord>;
+  saveItemDraft(actor: DraftActor, draft: ItemDraft): Promise<ContentRecord>;
+  act(
+    actor: DraftActor,
+    draft: Pick<ItemDraft, "id" | "revision">,
+    action: ContentAction,
+  ): Promise<ContentRecord>;
+  approveTopic(input: {
+    topicId: string;
+    year: ContentSummary["year"];
+    reference: string;
+  }): Promise<void>;
 }
 export async function getContentStudioApi(mode: "live" | "demo"): Promise<ContentStudioApi> {
   if (mode === "demo") return (await import("./content-demo")).demoContentApi;
-  const unavailable = async (): Promise<never> => {
-    throw new Error("Content authoring is not connected to the live backend yet.");
-  };
-  return {
-    mode: "unavailable",
-    listContent: unavailable,
-    getVersion: unavailable,
-    getItemDraft: unavailable,
-    saveItemDraft: unavailable,
-  };
+  if (!buildEnv.url || !buildEnv.publishableKey)
+    throw new Error("Content authoring is not connected to a backend in this build.");
+  const { createLiveContentApi } = await import("./content-live");
+  return createLiveContentApi(
+    supabaseClient({ url: buildEnv.url, publishableKey: buildEnv.publishableKey }),
+  );
 }
