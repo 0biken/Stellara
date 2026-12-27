@@ -309,5 +309,5 @@ Git integration is configured.
 Checked: the main routes return 200 without a Vercel sign-in, signed-out family
 pages lead to the sign-in screen marked as preview, and the corrected prefetch
 files return 200. Sign-in, child flows and other browsers were not exercised on
-the hosted site. The GitHub Pages workflow still runs on pushes to
-`stellara-landing`; the three runs inspected had failed.
+the hosted site. The GitHub Pages workflow is manual-only because
+Pages is not enabled for this repository, so its deploy step returned 404.

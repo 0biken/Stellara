@@ -1,9 +1,8 @@
 name: Deploy to GitHub Pages
 
+# Manual only: the preview is hosted on Vercel and GitHub Pages is not enabled for
+# this repository. Enable Pages in the repository settings before running this.
 on:
-  push:
-    branches:
-      - stellara-landing
   workflow_dispatch:
 
 permissions:
