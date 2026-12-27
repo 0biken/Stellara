@@ -6,8 +6,17 @@ dist/
 coverage/
 graphify-out/
 .superpowers/
+.claude/worktrees/
 docs/
 brand-kit/
 TASKLIST.md
 pnpm-lock.yaml
 packages/ui/src/tokens.css
+packages/ui/src/theme-colors.ts
+packages/ui/src/fonts.css
+storybook-static/
+test-results/
+playwright-report/
+# Design deliverable kept as authored.
+Stellara screens and landing pages.html
+.lighthouseci/

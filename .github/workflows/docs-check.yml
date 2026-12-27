@@ -1,4 +1,6 @@
-name: Foundations check
+# Formatting and generated-docs freshness. Lint, tests, the UI browser specs,
+# the web build and performance budgets moved to ci.yml.
+name: Docs check
 on:
   push:
   pull_request:
@@ -18,11 +20,6 @@ jobs:
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
       - run: node docs/tools/tokens.mjs
-      - run: pnpm build
-      - run: pnpm check:client
       - run: pnpm docs:generate
       - run: node docs/tools/check-generated.mjs

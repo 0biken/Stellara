@@ -38,10 +38,24 @@ test("web import boundary rejects static, dynamic and relative server imports", 
       'export * from "@stellara/content-schema/server";',
       'import("@stellara/rules");',
       'import "../../../packages/rules/src/index.js";',
+      'import { submitResponses } from "@stellara/runtime";',
+      'import "@stellara/runtime/testing";',
+      'import "../../../packages/runtime/src/grade.js";',
     ]) {
       write("apps/web/app/page.tsx", statement);
       assert.equal(checkBoundaries(root).length, 1, statement);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("web import boundary rejects the content pipeline", () => {
+  const root = mkdtempSync(join(tmpdir(), "stellara-pipeline-boundary-"));
+  try {
+    mkdirSync(join(root, "apps/web/app"), { recursive: true });
+    writeFileSync(join(root, "apps/web/app/x.ts"), 'import "@stellara/content-pipeline";');
+    assert.equal(checkBoundaries(root).length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -59,6 +73,23 @@ test("production audit requires a build and rejects answer-bearing code canaries
       writeFileSync(join(dir, "app.js"), canary);
       assert.equal(checkClient(root).length, 1, canary);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("family and child modules cannot import staff content", () => {
+  const root = mkdtempSync(join(tmpdir(), "stellara-staff-boundary-"));
+  const write = (path, body) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), body);
+  };
+  try {
+    write("apps/web/lib/learning/example.ts", 'import "../admin/content-demo";');
+    assert.equal(checkBoundaries(root).length, 1);
+    write("apps/web/lib/learning/example.ts", "export const example = true;");
+    write("apps/web/app/(ops)/admin/page.tsx", 'import "../../../lib/admin/content-demo";');
+    assert.deepEqual(checkBoundaries(root), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

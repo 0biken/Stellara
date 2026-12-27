@@ -1,6 +1,7 @@
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTypescript from "eslint-config-next/typescript";
 import importX from "eslint-plugin-import-x";
+import jsxA11y from "eslint-plugin-jsx-a11y";
 import tseslint from "typescript-eslint";
 
 export default [
@@ -10,11 +11,17 @@ export default [
       "**/dist/**",
       "**/coverage/**",
       "**/.next/**",
+      "apps/web/out/**",
+      "apps/web/public/sw.js",
       "**/.turbo/**",
+      "**/storybook-static/**",
+      "**/test-results/**",
+      "**/playwright-report/**",
       "apps/web/next-env.d.ts",
     ],
   },
   ...tseslint.configs.recommended,
+  { ...jsxA11y.flatConfigs.recommended, files: ["packages/ui/**/*.{ts,tsx}"] },
   ...[...nextVitals, ...nextTypescript].map((config) => ({
     ...config,
     files: ["apps/web/**/*.{ts,tsx}"],
@@ -35,7 +42,7 @@ export default [
     },
   },
   {
-    files: ["packages/rules/src/**/*.ts"],
+    files: ["packages/rules/src/**/*.ts", "packages/runtime/src/**/*.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
