@@ -1,9 +1,4 @@
-import {
-  clearChildDraft,
-  getOfflineDb,
-  migrateLocalStorageDrafts,
-  saveChildDraft,
-} from "../offline/db";
+import { clearChildDraft, getOfflineDb, saveChildDraft } from "../offline/db";
 
 import type {
   AnswerResult,
@@ -50,6 +45,8 @@ export type PracticeEvent =
   | { type: "check"; answer: SubmittedAnswer }
   | { type: "result"; result: AnswerResult; outcome: SubmitOutcome }
   | { type: "offline" }
+  /** Marked on the phone from a downloaded pack; the server still has to score it. */
+  | { type: "marked"; result: AnswerResult }
   | { type: "synced"; outcome: SubmitOutcome; clientIds: string[] }
   | { type: "hint" }
   | { type: "next"; at: number };
@@ -92,6 +89,29 @@ function absorb(state: PracticeState, outcome: SubmitOutcome): PracticeState {
   };
 }
 
+/** Where a marked answer leads: correct, one more try with the hint, or the worked answer. */
+function afterMark(state: PracticeState, result: AnswerResult): PracticeState {
+  const base = { ...state, explanation: result.explanation_html };
+  if (result.is_correct)
+    return {
+      ...base,
+      phase: "correct",
+      inARow: state.attempt === 1 ? state.inARow + 1 : 0,
+      firstTryCorrect: state.firstTryCorrect + (state.attempt === 1 ? 1 : 0),
+    };
+  if (state.attempt === 1)
+    return {
+      ...base,
+      phase: "notQuite",
+      attempt: 2,
+      missed: state.selected,
+      selected: null,
+      hint: result.hint_html ?? null,
+      inARow: 0,
+    };
+  return { ...base, phase: "worked", inARow: 0 };
+}
+
 export function practiceReducer(state: PracticeState, event: PracticeEvent): PracticeState {
   switch (event.type) {
     case "select":
@@ -109,41 +129,32 @@ export function practiceReducer(state: PracticeState, event: PracticeEvent): Pra
         {
           ...state,
           pending: state.pending.filter((p) => !event.clientIds.includes(p.client_id)),
-          stardust: state.stardust + event.outcome.results.reduce((n, r) => n + r.stardust, 0),
+          // Only this set's answers earn here; older sets are flushed by the same sync.
+          stardust:
+            state.stardust +
+            event.outcome.results
+              .filter((r) => state.pending.some((p) => p.client_id === r.client_id))
+              .reduce((n, r) => n + r.stardust, 0),
         },
         event.outcome,
       );
     case "result": {
       if (state.phase !== "checking") return state;
       const { result } = event;
-      const base = absorb(
-        {
-          ...state,
-          pending: state.pending.filter((p) => p.client_id !== result.client_id),
-          stardust: state.stardust + result.stardust,
-          explanation: result.explanation_html,
-        },
-        event.outcome,
+      return afterMark(
+        absorb(
+          {
+            ...state,
+            pending: state.pending.filter((p) => p.client_id !== result.client_id),
+            stardust: state.stardust + result.stardust,
+          },
+          event.outcome,
+        ),
+        result,
       );
-      if (result.is_correct)
-        return {
-          ...base,
-          phase: "correct",
-          inARow: state.attempt === 1 ? state.inARow + 1 : 0,
-          firstTryCorrect: state.firstTryCorrect + (state.attempt === 1 ? 1 : 0),
-        };
-      if (state.attempt === 1)
-        return {
-          ...base,
-          phase: "notQuite",
-          attempt: 2,
-          missed: state.selected,
-          selected: null,
-          hint: result.hint_html ?? null,
-          inARow: 0,
-        };
-      return { ...base, phase: "worked", inARow: 0 };
     }
+    case "marked":
+      return state.phase === "checking" ? afterMark(state, event.result) : state;
     case "next": {
       if (!["correct", "worked", "saved"].includes(state.phase)) return state;
       const index = state.index + 1;
@@ -163,6 +174,23 @@ export function practiceReducer(state: PracticeState, event: PracticeEvent): Pra
   }
 }
 
+/**
+ * A draft read back after a reload. Answers already sent in the background are
+ * dropped, and one that was being checked is shown as saved.
+ */
+export function resumePractice(
+  draft: PracticeState,
+  sent: ReadonlySet<string>,
+  at: number,
+): PracticeState {
+  return {
+    ...draft,
+    pending: draft.pending.filter((p) => !sent.has(p.client_id)),
+    phase: draft.phase === "checking" ? "saved" : draft.phase,
+    questionShownAt: at,
+  };
+}
+
 /** Builds the answer to save and send for the current question. */
 export function answerFor(
   state: PracticeState,
@@ -180,7 +208,7 @@ export function answerFor(
     hint_shown: state.hintShown,
     response_ms: Math.max(0, Math.round(at - state.questionShownAt)),
     recorded_at: new Date(at).toISOString(),
-    key_on_device: false,
+    key_on_device: state.set.offline === true,
   };
 }
 
@@ -200,11 +228,8 @@ export function correctLine(state: PracticeState):
 
 const draftKey = (childId: string, slot: string) => `stellara.draft.${childId}.${slot}`;
 
-// Trigger localStorage draft migration to Dexie on module load in browser
-if (typeof window !== "undefined") {
-  migrateLocalStorageDrafts(getOfflineDb()).catch(() => {});
-}
-
+// localStorage is what a reload reads back; the IndexedDB copy stops a pack with
+// an unfinished set from being removed. Moving drafts out of localStorage would lose them.
 export function saveDraft<T>(childId: string, slot: string, state: T) {
   try {
     window.localStorage.setItem(draftKey(childId, slot), JSON.stringify(state));

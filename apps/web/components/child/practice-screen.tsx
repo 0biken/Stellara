@@ -16,26 +16,26 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
-import {
-  LearningError,
-  type ChildProfile,
-  type LearningApi,
-  type SubmittedAnswer,
-} from "../../lib/learning";
+import { LearningError, type ChildProfile, type LearningApi } from "../../lib/learning";
 import {
   answerFor,
   clearDraft,
   correctLine,
   loadDraft,
   practiceReducer,
+  resumePractice,
   saveDraft,
   startPractice,
   type PracticeEvent,
   type PracticeState,
 } from "../../lib/learning/session";
+import { onSynced, reconcile, sendAnswer } from "../../lib/learning/sync";
+import { getOfflineDb } from "../../lib/offline/db";
+import { markFromPack, takeOfflineSet } from "../../lib/offline/pack-practice";
 
 import { ChildFrame, Loading, OfflineNotice, Problem } from "./child-frame";
 import { QuestionView } from "./question-view";
+import { SaveOffline } from "./save-offline";
 import { auntie, newClientId } from "./use-child";
 
 type Holder = { state: PracticeState | null };
@@ -44,7 +44,17 @@ function reducer(holder: Holder, event: PracticeEvent | { type: "load"; state: P
   return holder.state ? { state: practiceReducer(holder.state, event) } : holder;
 }
 
-function SetDone({ state, startLevel }: { state: PracticeState; startLevel: StarLevel }) {
+function SetDone({
+  api,
+  child,
+  state,
+  startLevel,
+}: {
+  api: LearningApi;
+  child: ChildProfile;
+  state: PracticeState;
+  startLevel: StarLevel;
+}) {
   const change = state.levelChange;
   const to = change?.to ?? startLevel;
   const from = change ? change.from : startLevel;
@@ -85,6 +95,11 @@ function SetDone({ state, startLevel }: { state: PracticeState; startLevel: Star
       <Link href="/sky/" className={buttonClasses("primary", "child", "w-full")}>
         {m("practice.leave")}
       </Link>
+      <SaveOffline
+        api={api}
+        childId={child.id}
+        topic={{ id: state.topicId, title: state.topicTitle }}
+      />
     </section>
   );
 }
@@ -96,7 +111,8 @@ function Practice({ api, child }: { api: LearningApi; child: ChildProfile }) {
   const [failed, setFailed] = useState<"load" | "empty" | null>(null);
   const [startLevel, setStartLevel] = useState<StarLevel>("not_assessed");
   const questionRef = useRef<HTMLDivElement>(null);
-  const sending = useRef(false);
+  /** The answer on screen, waiting for its mark. */
+  const current = useRef<string | null>(null);
 
   const begin = useCallback(async () => {
     const sky = await api.getSky().catch(() => null);
@@ -104,16 +120,20 @@ function Practice({ api, child }: { api: LearningApi; child: ChildProfile }) {
     if (topic) setStartLevel(topic.level);
     const draft = loadDraft<PracticeState>(child.id, slot);
     if (draft && draft.phase !== "done") {
-      dispatch({ type: "load", state: { ...draft, questionShownAt: Date.now() } });
+      const sent = await reconcile(child.id, draft.pending);
+      dispatch({ type: "load", state: resumePractice(draft, sent, Date.now()) });
       return;
     }
+    const load = (set: Parameters<typeof startPractice>[0], title = topic?.title ?? "") =>
+      dispatch({ type: "load", state: startPractice(set, { id: topicId, title }, Date.now()) });
     try {
-      const set = await api.startSet({ kind: "practice", topic_ids: [topicId] });
-      dispatch({
-        type: "load",
-        state: startPractice(set, { id: topicId, title: topic?.title ?? "" }, Date.now()),
-      });
+      load(await api.startSet({ kind: "practice", topic_ids: [topicId] }));
     } catch (error) {
+      // No connection: carry on from a downloaded pack, if there is one.
+      if (error instanceof LearningError && error.network) {
+        const saved = await takeOfflineSet(getOfflineDb(), child.id, topicId).catch(() => null);
+        if (saved) return load(saved.set, topic?.title ?? saved.title);
+      }
       setFailed(
         error instanceof LearningError && error.code === "NO_ITEMS_AVAILABLE" ? "empty" : "load",
       );
@@ -133,46 +153,28 @@ function Practice({ api, child }: { api: LearningApi; child: ChildProfile }) {
     else saveDraft(child.id, slot, state);
   }, [state, child.id, slot]);
 
-  const send = useCallback(
-    async (answers: SubmittedAnswer[], current?: string) => {
-      if (answers.length === 0 || sending.current) return;
-      sending.current = true;
-      try {
-        const outcome = await api.submit({
-          responses: answers,
-          device_clock: new Date().toISOString(),
-        });
-        const mine = outcome.results.find((r) => r.client_id === current);
-        const others = answers.map((a) => a.client_id).filter((id) => id !== current);
+  // Marks and rewards arrive here, whether this screen or the background sync sent them.
+  useEffect(
+    () =>
+      onSynced((outcome, answers) => {
+        const mine = outcome.results.find((r) => r.client_id === current.current);
+        const others = answers.map((a) => a.client_id).filter((id) => id !== mine?.client_id);
         if (others.length)
           dispatch({
             type: "synced",
             clientIds: others,
             outcome: {
               ...outcome,
-              results: outcome.results.filter((r) => r.client_id !== current),
+              results: outcome.results.filter((r) => r.client_id !== mine?.client_id),
             },
           });
-        if (mine) dispatch({ type: "result", result: mine, outcome: { ...outcome, results: [] } });
-      } catch (error) {
-        if (current) dispatch({ type: "offline" });
-        if (!(error instanceof LearningError && error.retryable)) throw error;
-      } finally {
-        sending.current = false;
-      }
-    },
-    [api],
+        if (mine) {
+          current.current = null;
+          dispatch({ type: "result", result: mine, outcome: { ...outcome, results: [] } });
+        }
+      }),
+    [],
   );
-
-  // Back online: send anything saved on this phone.
-  useEffect(() => {
-    const flush = () => {
-      if (state?.pending.length && state.phase !== "checking")
-        void send(state.pending).catch(() => {});
-    };
-    window.addEventListener("online", flush);
-    return () => window.removeEventListener("online", flush);
-  }, [state, send]);
 
   const index = state?.index;
   useEffect(() => {
@@ -199,7 +201,8 @@ function Practice({ api, child }: { api: LearningApi; child: ChildProfile }) {
       />
     );
   if (!state) return <Loading />;
-  if (state.phase === "done") return <SetDone state={state} startLevel={startLevel} />;
+  if (state.phase === "done")
+    return <SetDone api={api} child={child} state={state} startLevel={startLevel} />;
 
   const item = state.set.items[state.index]!;
   const total = state.set.items.length;
@@ -207,7 +210,25 @@ function Practice({ api, child }: { api: LearningApi; child: ChildProfile }) {
     const answer = answerFor(state, newClientId(), Date.now());
     if (!answer) return;
     dispatch({ type: "check", answer });
-    void send([...state.pending, answer], answer.client_id).catch(() => setFailed("load"));
+    void (async () => {
+      // A pack set is marked here and now; the server scores it when it can.
+      const marked = state.set.offline
+        ? await markFromPack(getOfflineDb(), child.id, answer).catch(() => null)
+        : null;
+      if (marked) dispatch({ type: "marked", result: marked });
+      else current.current = answer.client_id;
+      const status = await sendAnswer(api, child.id, answer, state.pending);
+      if (marked) return;
+      // No mark reached this screen (offline, or another tab sent it): move on.
+      if (current.current === answer.client_id) {
+        current.current = null;
+        dispatch({ type: "offline" });
+      }
+      if (status === "rejected") {
+        clearDraft(child.id, slot);
+        setFailed("load");
+      }
+    })().catch(() => setFailed("load"));
   };
   const next = () => dispatch({ type: "next", at: Date.now() });
   const line = correctLine(state);

@@ -30,6 +30,9 @@ export interface DownloadedPackRecord {
   manifest: unknown;
   pack_data: unknown;
   last_accessed_at: number;
+  topic_title?: string;
+  /** Sets already started from this pack. */
+  used_set_ids?: string[];
 }
 
 export interface CachedLessonRecord {

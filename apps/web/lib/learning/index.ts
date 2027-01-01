@@ -1,5 +1,6 @@
 import { buildEnv, type AuthEnv } from "../auth";
 
+import { withOfflineCache } from "./cached";
 import { createSupabaseLearningApi } from "./supabase";
 
 import type { LearningApi } from "./types";
@@ -12,7 +13,9 @@ export * from "./types";
  */
 export async function createLearningApi(env: AuthEnv = buildEnv): Promise<LearningApi> {
   if (env.url && env.publishableKey)
-    return createSupabaseLearningApi({ url: env.url, publishableKey: env.publishableKey });
+    return withOfflineCache(
+      createSupabaseLearningApi({ url: env.url, publishableKey: env.publishableKey }),
+    );
   const { createPreviewLearningApi } = await import("./preview");
   return createPreviewLearningApi();
 }

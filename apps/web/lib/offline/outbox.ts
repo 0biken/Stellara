@@ -1,4 +1,9 @@
-import { LearningError, type LearningApi, type SubmittedAnswer } from "../learning/types";
+import {
+  LearningError,
+  type LearningApi,
+  type SubmitOutcome,
+  type SubmittedAnswer,
+} from "../learning/types";
 
 import type { OutboxRecord, StellaraOfflineDB } from "./db";
 
@@ -17,6 +22,10 @@ export interface OutboxDrainOptions {
   holderId?: string;
   now?: number;
   leaseTtlMs?: number;
+  /** A child's action or a new connection: retry now, without waiting out the backoff. */
+  force?: boolean;
+  /** Called after each batch the server accepts. */
+  onSent?: (outcome: SubmitOutcome, answers: SubmittedAnswer[]) => void;
 }
 
 export interface OutboxDrainResult {
@@ -94,6 +103,24 @@ export async function enqueueAnswer(
   };
   await db.outbox.put(record);
   return id;
+}
+
+const SIGN_IN_CODES = new Set(["NO_CHILD_SESSION", "UNAUTHORIZED"]);
+
+/** One set per request, so a closed set cannot hold back the answers from another. */
+function batchesBySet(records: OutboxRecord[]): OutboxRecord[][] {
+  const sets = new Map<string, OutboxRecord[]>();
+  for (const record of records) {
+    const key = `${record.child_id}|${record.answer.set_id}`;
+    const group = sets.get(key) ?? [];
+    group.push(record);
+    sets.set(key, group);
+  }
+  return [...sets.values()].flatMap((group) =>
+    Array.from({ length: Math.ceil(group.length / BATCH_SIZE) }, (_, i) =>
+      group.slice(i * BATCH_SIZE, (i + 1) * BATCH_SIZE),
+    ),
+  );
 }
 
 interface ErrorInfo {
@@ -180,25 +207,24 @@ export async function drainOutbox(
     const ready = allPending
       .filter(
         (r) =>
-          r.next_retry_at <= now &&
+          (options.force || r.next_retry_at <= now) &&
           (options.childId === undefined || r.child_id === options.childId),
       )
       .sort((a, b) => a.created_at - b.created_at);
 
-    for (let i = 0; i < ready.length; i += BATCH_SIZE) {
-      const batch = ready.slice(i, i + BATCH_SIZE);
+    for (const batch of batchesBySet(ready)) {
+      let outcome: SubmitOutcome;
       try {
-        await api.submit({
+        outcome = await api.submit({
           responses: batch.map((b) => b.answer),
           device_clock: new Date(now).toISOString(),
         });
-        await db.transaction("rw", db.outbox, async () => {
-          for (const entry of batch) {
-            await db.outbox.update(entry.id, { status: "sent" });
-          }
-        });
-        sentCount += batch.length;
       } catch (error) {
+        // A child who has to sign in again keeps every answer waiting, untouched.
+        if (error instanceof LearningError && SIGN_IN_CODES.has(error.code)) {
+          failedCount += batch.length;
+          break;
+        }
         const info = classifyError(error);
         await db.transaction("rw", db.outbox, async () => {
           for (const entry of batch) {
@@ -222,10 +248,23 @@ export async function drainOutbox(
         });
         if (info.permanent) {
           actionableErrorCount += batch.length;
-        } else {
-          failedCount += batch.length;
+          continue;
         }
+        failedCount += batch.length;
+        // No connection: the other sets would fail the same way.
+        if (error instanceof LearningError && error.network) break;
+        continue;
       }
+      await db.transaction("rw", db.outbox, async () => {
+        for (const entry of batch) {
+          await db.outbox.update(entry.id, { status: "sent" });
+        }
+      });
+      sentCount += batch.length;
+      options.onSent?.(
+        outcome,
+        batch.map((b) => b.answer),
+      );
     }
   } finally {
     await lease.release();
@@ -239,18 +278,18 @@ export async function drainOutbox(
   };
 }
 
+/**
+ * Calls `trigger` when the connection or the app comes back (`force`), and on a
+ * timer while online (04 §7). Returns the function that stops it.
+ */
 export function startOutboxSyncLoop(
-  db: StellaraOfflineDB,
-  api: Pick<LearningApi, "submit">,
-  options: { childId?: string; intervalMs?: number } = {},
+  trigger: (force: boolean) => void,
+  intervalMs = 30_000,
 ): () => void {
-  const trigger = () => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    void drainOutbox(db, api, options.childId ? { childId: options.childId } : {});
-  };
+  const online = () => typeof navigator === "undefined" || navigator.onLine !== false;
 
   const onOnline = () => {
-    trigger();
+    trigger(true);
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       navigator.serviceWorker.ready
         .then((reg) => {
@@ -262,28 +301,17 @@ export function startOutboxSyncLoop(
         .catch(() => {});
     }
   };
-
   const onVisibility = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      trigger();
-    }
+    if (document.visibilityState === "visible" && online()) trigger(true);
   };
 
-  if (typeof window !== "undefined") {
-    window.addEventListener("online", onOnline);
-  }
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibility);
-  }
-  const timer = setInterval(trigger, options.intervalMs ?? 30_000);
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisibility);
+  const timer = setInterval(() => online() && trigger(false), intervalMs);
 
   return () => {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("online", onOnline);
-    }
-    if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibility);
-    }
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisibility);
     clearInterval(timer);
   };
 }

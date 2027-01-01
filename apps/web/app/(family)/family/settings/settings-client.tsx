@@ -19,6 +19,8 @@ import {
   type DataRequestRecord,
   type SchoolYear,
 } from "../../../../lib/family";
+import { getOfflineDb } from "../../../../lib/offline/db";
+import { purgeChildLocalData } from "../../../../lib/offline/grants";
 
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const pictureLabels: Record<PictureId, string> = {
@@ -191,6 +193,8 @@ export function ParentSettingsClient() {
     if (!selected) return;
     const api = getFamilyApi();
     await api.withdrawConsent?.(selected.id);
+    // Nothing of the child's should stay on this device either.
+    await purgeChildLocalData(getOfflineDb(), selected.id).catch(() => {});
     setNotice("Consent withdrawn. Server access stopped immediately.");
     await loadAll();
   };

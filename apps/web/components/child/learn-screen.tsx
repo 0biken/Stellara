@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import {
   LearningError,
+  type ChildProfile,
   type ChildResponse,
   type LearningApi,
   type LessonData,
@@ -15,6 +16,7 @@ import {
 
 import { ChildFrame, Loading, Problem } from "./child-frame";
 import { QuestionView, type QuestionPhase } from "./question-view";
+import { SaveOffline } from "./save-offline";
 import { auntie } from "./use-child";
 
 import type { ClientItem } from "@stellara/content-schema/client";
@@ -113,7 +115,7 @@ function LessonTryIt({
   );
 }
 
-function Learn({ api }: { api: LearningApi }) {
+function Learn({ api, child }: { api: LearningApi; child: ChildProfile }) {
   const topicId = useSearchParams().get("topic") ?? "";
   const router = useRouter();
   const [lesson, setLesson] = useState<LessonData | null>(null);
@@ -193,10 +195,11 @@ function Learn({ api }: { api: LearningApi }) {
         }}
         onDone={() => router.push(`/practice/?topic=${topicId}`)}
       />
+      <SaveOffline api={api} childId={child.id} topic={{ id: topicId, title: lesson.title }} />
     </>
   );
 }
 
 export function LearnScreen() {
-  return <ChildFrame>{({ api }) => <Learn api={api} />}</ChildFrame>;
+  return <ChildFrame>{(ctx) => <Learn {...ctx} />}</ChildFrame>;
 }

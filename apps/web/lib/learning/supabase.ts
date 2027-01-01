@@ -39,6 +39,9 @@ export function createSupabaseLearningApi(options: {
     return current;
   };
 
+  // Without the pinned key a pack cannot be checked, so downloading is not offered.
+  const trustedKey = (process.env.NEXT_PUBLIC_PACK_PUBLIC_KEY ?? "").replaceAll("\\n", "\n");
+
   async function invoke<T>(name: string, body: unknown): Promise<T> {
     const current = session();
     if (!current) throw new LearningError("NO_CHILD_SESSION", false);
@@ -66,24 +69,24 @@ export function createSupabaseLearningApi(options: {
     return json as T;
   }
 
+  async function downloadPack(topicId: string) {
+    const current = session();
+    if (!current) throw new LearningError("NO_CHILD_SESSION", false);
+    const built = await invoke<{ pack_id: string }>("pack-build", { topic_id: topicId });
+    const pack = await invoke<SignedPack>("pack-get", { pack_id: built.pack_id });
+    const verified = await verifyPack(pack, current.child.id, trustedKey);
+    const db = new StellaraOfflineDB();
+    try {
+      await storeDownloadedPack(db, verified);
+    } finally {
+      db.close();
+    }
+    return verified.id;
+  }
+
   return {
     mode: "supabase",
-    async downloadPack(topicId) {
-      const current = session();
-      if (!current) throw new LearningError("NO_CHILD_SESSION", false);
-      const trustedKey = (process.env.NEXT_PUBLIC_PACK_PUBLIC_KEY ?? "").replaceAll("\\n", "\n");
-      if (!trustedKey) throw new LearningError("NOT_AVAILABLE", false);
-      const built = await invoke<{ pack_id: string }>("pack-build", { topic_id: topicId });
-      const pack = await invoke<SignedPack>("pack-get", { pack_id: built.pack_id });
-      const verified = await verifyPack(pack, current.child.id, trustedKey);
-      const db = new StellaraOfflineDB();
-      try {
-        await storeDownloadedPack(db, verified);
-      } finally {
-        db.close();
-      }
-      return verified.id;
-    },
+    ...(trustedKey ? { downloadPack } : {}),
     async getChild() {
       return session()?.child ?? null;
     },

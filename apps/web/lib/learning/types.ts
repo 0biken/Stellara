@@ -69,6 +69,8 @@ export interface StartedSet {
   set_id: string;
   kind: SetKind;
   items: ClientItem[];
+  /** Taken from a downloaded pack: the answers are on this phone. */
+  offline?: boolean;
 }
 
 /** Child answers by item type: `{ choice }` for single choice, `{ value }` for numeric. */
